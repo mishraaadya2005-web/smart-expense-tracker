@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import Database from 'better-sqlite3';
+import { createClient } from '@libsql/client';
 
 dotenv.config();
 
@@ -10,22 +10,34 @@ app.use(cors());
 app.use(express.json());
 
 // ==========================================
-//            DATABASE SETUP (SQLite)
+//          TURSO DATABASE SETUP (libSQL)
 // ==========================================
-const db = new Database('expenses.db');
+const db = createClient({
+  url: process.env.TURSO_DATABASE_URL,
+  authToken: process.env.TURSO_AUTH_TOKEN,
+});
 
-// Initialize database schema
-db.exec(`
-  CREATE TABLE IF NOT EXISTS expenses (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    raw_text TEXT,
-    amount REAL NOT NULL,
-    merchant TEXT,
-    category TEXT NOT NULL,
-    description TEXT,
-    date TEXT NOT NULL
-  )
-`);
+// Initialize database schema in cloud
+async function initDb() {
+  try {
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        raw_text TEXT,
+        amount REAL NOT NULL,
+        merchant TEXT,
+        category TEXT NOT NULL,
+        description TEXT,
+        date TEXT NOT NULL
+      )
+    `);
+    console.log('✅ Turso Database Table Initialized Successfully');
+  } catch (err) {
+    console.error('❌ Database Init Error:', err);
+  }
+}
+
+initDb();
 
 // Helper to query Gemini with Multi-Model Fallback
 async function queryGemini(prompt, systemInstruction) {
@@ -84,11 +96,11 @@ async function queryGemini(prompt, systemInstruction) {
 //                 ROUTES
 // ==========================================
 
-// 1. GET ALL EXPENSES (Ordered by newest first)
-app.get('/api/expenses', (req, res) => {
+// 1. GET ALL EXPENSES
+app.get('/api/expenses', async (req, res) => {
   try {
-    const rows = db.prepare('SELECT * FROM expenses ORDER BY id DESC').all();
-    res.json({ success: true, data: rows });
+    const result = await db.execute('SELECT * FROM expenses ORDER BY id DESC');
+    res.json({ success: true, data: result.rows });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -120,8 +132,8 @@ Return raw JSON strictly formatted as: {"amount": number, "merchant": string, "c
   }
 });
 
-// 3. CREATE NEW EXPENSE (Saves directly to SQLite DB)
-app.post('/api/expenses', (req, res) => {
+// 3. CREATE NEW EXPENSE
+app.post('/api/expenses', async (req, res) => {
   try {
     const { raw_text, amount, merchant, category, description, date } = req.body;
 
@@ -129,23 +141,23 @@ app.post('/api/expenses', (req, res) => {
       return res.status(400).json({ error: 'Amount and category are required' });
     }
 
-    const insertStmt = db.prepare(`
-      INSERT INTO expenses (raw_text, amount, merchant, category, description, date)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-
     const expenseDate = date || new Date().toISOString();
-    const result = insertStmt.run(
-      raw_text || 'Manual Entry',
-      Number(amount),
-      merchant || 'Unknown',
-      category,
-      description || '',
-      expenseDate
-    );
+
+    const result = await db.execute({
+      sql: `INSERT INTO expenses (raw_text, amount, merchant, category, description, date)
+            VALUES (?, ?, ?, ?, ?, ?)`,
+      args: [
+        raw_text || 'Manual Entry',
+        Number(amount),
+        merchant || 'Unknown',
+        category,
+        description || '',
+        expenseDate
+      ]
+    });
 
     const newExpense = {
-      id: result.lastInsertRowid,
+      id: Number(result.lastInsertRowid),
       raw_text: raw_text || 'Manual Entry',
       amount: Number(amount),
       merchant: merchant || 'Unknown',
@@ -161,21 +173,24 @@ app.post('/api/expenses', (req, res) => {
 });
 
 // 4. DELETE AN EXPENSE
-app.delete('/api/expenses/:id', (req, res) => {
+app.delete('/api/expenses/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const deleteStmt = db.prepare('DELETE FROM expenses WHERE id = ?');
-    deleteStmt.run(id);
+    await db.execute({
+      sql: 'DELETE FROM expenses WHERE id = ?',
+      args: [id]
+    });
     res.json({ success: true, message: 'Expense deleted successfully' });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
 
-// 5. AI MONTHLY LEAK & SAVINGS INSIGHTS
+// 5. AI FINANCIAL INSIGHTS
 app.get('/api/insights', async (req, res) => {
   try {
-    const expenses = db.prepare('SELECT * FROM expenses ORDER BY id DESC').all();
+    const result = await db.execute('SELECT * FROM expenses ORDER BY id DESC');
+    const expenses = result.rows;
 
     if (expenses.length === 0) {
       return res.json({
@@ -188,11 +203,11 @@ app.get('/api/insights', async (req, res) => {
     }
 
     const categoryTotals = expenses.reduce((acc, exp) => {
-      acc[exp.category] = (acc[exp.category] || 0) + exp.amount;
+      acc[exp.category] = (acc[exp.category] || 0) + Number(exp.amount);
       return acc;
     }, {});
 
-    const totalSpent = expenses.reduce((sum, exp) => sum + exp.amount, 0);
+    const totalSpent = expenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
 
     const summaryPrompt = `Analyze this spending data:
 Total Spent: $${totalSpent}
