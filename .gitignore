@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Environment variables (Never upload keys!)
+.env
+.env.local
+
+# SQLite Database
+*.db
+expenses.db
+
+# Build outputs
+dist/
+build/
+
+# System files
+.DS_Store
+Thumbs.db
