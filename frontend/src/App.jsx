@@ -35,8 +35,8 @@ ChartJS.register(
   BarElement, 
   Title
 );
+const BACKEND_URL = 'https://smart-expense-tracker-8k54.onrender.com';
 
-const BACKEND_URL = 'http://localhost:5000';
 const CATEGORIES = [
   'Food & Dining',
   'Transportation',
